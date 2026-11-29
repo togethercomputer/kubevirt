@@ -570,6 +570,13 @@ var _ = Describe("VirtualMachineInstance watcher", func() {
 				Expect(reservation.Spec.Containers).To(ConsistOf(MatchFields(IgnoreExtras, Fields{
 					"Image": Equal("virt-launcher:on-node"),
 				})))
+				Expect(reservation.Spec.Affinity).To(HaveField("PodAntiAffinity.RequiredDuringSchedulingIgnoredDuringExecution",
+					ConsistOf(MatchFields(IgnoreExtras, Fields{
+						"LabelSelector": Equal(&metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+							{Key: "virtink.io/vm.name", Operator: metav1.LabelSelectorOpExists},
+						}}),
+						"TopologyKey": Equal(k8sv1.LabelHostname),
+					}))))
 			})
 
 			It("should reserve the node as soon as the doppleganger Pod is scheduled", func() {

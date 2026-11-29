@@ -54,11 +54,14 @@ const (
 	// WFFCHostReservationEnabledLabel set to "false" on a namespace turns host
 	// reservations off for every VMI in it: no reservation pods, and no
 	// anti-affinity on its temporary pods. Any other value, or no label, leaves
-	// them on.
+	// them on. With "false", reservations do not repel its Virtink VM pods
+	// either, and its VMs with GPUs or host devices can take nodes reserved in
+	// other namespaces, so "false" is meant for namespaces without such VMs.
 	WFFCHostReservationEnabledLabel = "kubevirt.io/enable-wffc-host-reservation"
 
 	wffcHostReservationApp       = "wffc-host-reservation"
 	wffcHostReservationPodPrefix = "virt-wffc-reservation-"
+	virtinkVMNameLabel           = "virtink.io/vm.name"
 )
 
 // NeedsWFFCHostReservation reports whether the node that vmi's
@@ -143,7 +146,7 @@ func (t *TemplateService) RenderWFFCHostReservationPod(vmi *v1.VirtualMachineIns
 				RequiredDuringSchedulingIgnoredDuringExecution: []k8sv1.PodAffinityTerm{{
 					LabelSelector: &metav1.LabelSelector{
 						MatchExpressions: []metav1.LabelSelectorRequirement{
-							{Key: "virtink.io/vm.name", Operator: metav1.LabelSelectorOpExists},
+							{Key: virtinkVMNameLabel, Operator: metav1.LabelSelectorOpExists},
 						},
 					},
 					NamespaceSelector: &metav1.LabelSelector{
