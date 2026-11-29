@@ -39,7 +39,7 @@ import (
 //
 // All of this is on by default. A namespace turns it off for its VMIs with
 // WFFCHostReservationEnabledLabel=false. Reservations only repel the
-// temporary pods of VMIs in namespaces that have it on.
+// temporary pods of VMIs, and Virtink VM pods, in namespaces that have it on.
 //
 // The reservation is created before the temporary pod is deleted, which only
 // helps while the temporary pod still holds the node's resources. A temporary
@@ -54,11 +54,14 @@ const (
 	// WFFCHostReservationEnabledLabel set to "false" on a namespace turns host
 	// reservations off for every VMI in it: no reservation pods, and no
 	// anti-affinity on its temporary pods. Any other value, or no label, leaves
-	// them on.
+	// them on. With "false", reservations do not repel its Virtink VM pods
+	// either, and its VMs with GPUs or host devices can take nodes reserved in
+	// other namespaces, so "false" is meant for namespaces without such VMs.
 	WFFCHostReservationEnabledLabel = "kubevirt.io/enable-wffc-host-reservation"
 
 	wffcHostReservationApp       = "wffc-host-reservation"
 	wffcHostReservationPodPrefix = "virt-wffc-reservation-"
+	virtinkVMNameLabel           = "virtink.io/vm.name"
 )
 
 // NeedsWFFCHostReservation reports whether the node that vmi's
@@ -94,7 +97,8 @@ func WFFCHostReservationPodName(vmi *v1.VirtualMachineInstance) string {
 // The pod is bound to the node directly, so it never queues behind other
 // pods. It mounts no volumes, so CDI does not count it as a user of the
 // claims. It requests nothing: it reserves the node through the
-// anti-affinity of other temporary pods, and it is still there when the
+// anti-affinity of other temporary pods and through its own anti-affinity to
+// Virtink VM pods, and it is still there when the
 // launcher is scheduled, so any request could keep the launcher off a node
 // sized to the VM. The requests are set to zero rather than left unset,
 // because a LimitRange fills in unset requests. It uses the host network, so it takes no pod address: a
@@ -137,6 +141,22 @@ func (t *TemplateService) RenderWFFCHostReservationPod(vmi *v1.VirtualMachineIns
 			TerminationGracePeriodSeconds: pointer.P(int64(0)),
 			AutomountServiceAccountToken:  pointer.P(false),
 			EnableServiceLinks:            pointer.P(false),
+			// Virtink VM pods skip the temporary pod step, so only the reservation itself can keep them off the node.
+			Affinity: &k8sv1.Affinity{PodAntiAffinity: &k8sv1.PodAntiAffinity{
+				RequiredDuringSchedulingIgnoredDuringExecution: []k8sv1.PodAffinityTerm{{
+					LabelSelector: &metav1.LabelSelector{
+						MatchExpressions: []metav1.LabelSelectorRequirement{
+							{Key: virtinkVMNameLabel, Operator: metav1.LabelSelectorOpExists},
+						},
+					},
+					NamespaceSelector: &metav1.LabelSelector{
+						MatchExpressions: []metav1.LabelSelectorRequirement{
+							{Key: WFFCHostReservationEnabledLabel, Operator: metav1.LabelSelectorOpNotIn, Values: []string{"false"}},
+						},
+					},
+					TopologyKey: k8sv1.LabelHostname,
+				}},
+			}},
 			SecurityContext: &k8sv1.PodSecurityContext{
 				RunAsNonRoot:   pointer.P(true),
 				RunAsUser:      pointer.P(int64(util.NonRootUID)),
