@@ -84,21 +84,59 @@ fi
 $KUBEVIRT_CRI run ${CONTAINER_ENV} -v "${BUILDER}:/root:rw${selinux_bind_options}" --security-opt "label=disable" --rm ${KUBEVIRT_BUILDER_IMAGE} mkdir -p /root/go/src/kubevirt.io/kubevirt/_out
 mkdir -p ${OUT_DIR}
 
-# Start an rsyncd instance and make sure it gets stopped after the script exits
-RSYNC_CID=$($KUBEVIRT_CRI run ${CONTAINER_ENV} -d -v "${BUILDER}:/root:rw${selinux_bind_options}" --security-opt "label=disable" --cap-add SYS_CHROOT --expose 873 -P ${KUBEVIRT_BUILDER_IMAGE} /usr/bin/rsync --no-detach --daemon --verbose)
+# Start an rsyncd instance and make sure it gets stopped after the script exits.
+#
+# The daemon gives root write access to the source tree and build output, so it is
+# reachable only by this script:
+# - its port is published on loopback only (-p 127.0.0.1::873), not on every interface;
+# - it runs on a network created for this run, so containers on the default bridge
+#   cannot reach it directly (Linux Docker isolates bridge networks; Docker Desktop
+#   routes between them, so there the secret below is what keeps them out);
+# - every module requires a secret generated for this run. It reaches the container
+#   through the environment (--env NAME without a value), never the command line, so
+#   other local users cannot read it from the process list;
+# - hosts allow is limited to loopback and private ranges. Override with
+#   KUBEVIRT_RSYNCD_HOSTS_ALLOW if your container runtime connects from elsewhere.
+# The config is generated here rather than read from the builder image, so the fix does
+# not depend on rebuilding and re-pinning the builder image.
+RSYNCD_NETWORK="${BUILDER}-rsyncd-$$"
+RSYNCD_SECRET=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+RSYNCD_HOSTS_ALLOW="${KUBEVIRT_RSYNCD_HOSTS_ALLOW:-127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16}"
+export RSYNCD_SECRET RSYNCD_HOSTS_ALLOW
+# The rsync client reads the password from RSYNC_PASSWORD
+export RSYNC_PASSWORD="${RSYNCD_SECRET}"
+
+RSYNCD_ENTRYPOINT='umask 077
+printf "root:%s\n" "${RSYNCD_SECRET}" >/tmp/rsyncd.secrets
+unset RSYNCD_SECRET
+{
+    printf "uid = 0\ngid = 0\nlog file = /dev/stdout\nreverse lookup = no\n"
+    printf "auth users = root\nsecrets file = /tmp/rsyncd.secrets\nstrict modes = yes\nlist = no\n"
+    printf "hosts allow = %s\nhosts deny = *\n" "${RSYNCD_HOSTS_ALLOW}"
+    printf "[build]\n    read only = false\n    path = /root/go/src/kubevirt.io/kubevirt/\n    comment = input sources\n"
+    printf "[out]\n    read only = false\n    path = /root/go/src/kubevirt.io/kubevirt/_out\n    comment = build output\n"
+    printf "[vendor]\n    read only = false\n    path = /root/go/src/kubevirt.io/kubevirt/vendor\n    comment = vendor directory\n"
+} >/tmp/rsyncd.conf
+exec /usr/bin/rsync --no-detach --daemon --verbose --config=/tmp/rsyncd.conf'
 
 function finish() {
     # avoid container cleanup affecting the exit code of the build
     local exit_code=$?
     set +e
-    $KUBEVIRT_CRI stop --time 1 ${RSYNC_CID} >/dev/null 2>&1
-    $KUBEVIRT_CRI rm -f ${RSYNC_CID} >/dev/null 2>&1
+    if [ -n "${RSYNC_CID}" ]; then
+        $KUBEVIRT_CRI stop --time 1 ${RSYNC_CID} >/dev/null 2>&1
+        $KUBEVIRT_CRI rm -f ${RSYNC_CID} >/dev/null 2>&1
+    fi
+    $KUBEVIRT_CRI network rm "${RSYNCD_NETWORK}" >/dev/null 2>&1
     set -e
     return ${exit_code}
 }
 trap finish EXIT
 
-RSYNCD_PORT=$($KUBEVIRT_CRI port $RSYNC_CID 873 | cut -d':' -f2)
+$KUBEVIRT_CRI network create "${RSYNCD_NETWORK}" >/dev/null
+RSYNC_CID=$($KUBEVIRT_CRI run ${CONTAINER_ENV} -d -v "${BUILDER}:/root:rw${selinux_bind_options}" --security-opt "label=disable" --cap-add SYS_CHROOT --network "${RSYNCD_NETWORK}" -p 127.0.0.1::873 --env RSYNCD_SECRET --env RSYNCD_HOSTS_ALLOW ${KUBEVIRT_BUILDER_IMAGE} /bin/sh -c "${RSYNCD_ENTRYPOINT}")
+
+RSYNCD_PORT=$($KUBEVIRT_CRI port $RSYNC_CID 873 | head -n1 | cut -d':' -f2)
 
 rsynch_fail_count=0
 
