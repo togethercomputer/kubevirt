@@ -208,6 +208,15 @@ var _ = Describe("safepath", func() {
 		Expect(err).ToNot(HaveOccurred())
 	})
 
+	It("should report an existing child directory as os.ErrExist", func() {
+		root, err := JoinAndResolveWithRelativeRoot("/", GinkgoT().TempDir())
+		Expect(err).ToNot(HaveOccurred())
+		Expect(MkdirAtNoFollow(root, "test", os.ModePerm)).To(Succeed())
+		err = MkdirAtNoFollow(root, "test", os.ModePerm)
+		Expect(err).To(MatchError(os.ErrExist))
+		Expect(os.IsExist(err)).To(BeFalse(), "callers must use errors.Is: os.IsExist does not unwrap")
+	})
+
 	It("should set owner and file permissions", func() {
 		root, err := JoinAndResolveWithRelativeRoot("/", GinkgoT().TempDir())
 		Expect(err).ToNot(HaveOccurred())
