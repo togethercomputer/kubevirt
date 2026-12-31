@@ -5741,6 +5741,116 @@ var _ = Describe("Template", func() {
 		)
 	})
 
+	Context("with a light WaitForFirstConsumer temporary pod", func() {
+		const netName = "net1"
+		const gpuResource = "nvidia.com/GH100_H100_SXM5_80GB"
+
+		var vmi *v1.VirtualMachineInstance
+
+		BeforeEach(func() {
+			config, kvStore, svc = configFactory(defaultArch)
+			svc = NewTemplateService("kubevirt/virt-launcher",
+				240,
+				"/var/run/kubevirt",
+				"/var/run/kubevirt-ephemeral-disks",
+				"/var/run/kubevirt/container-disks",
+				v1.HotplugDiskDir,
+				"pull-secret-1",
+				pvcCache,
+				virtClient,
+				config,
+				qemuGid,
+				"kubevirt/vmexport",
+				resourceQuotaStore,
+				namespaceStore,
+				WithSidecarCreator(
+					func(vmi *v1.VirtualMachineInstance, _ *v1.KubeVirtConfiguration) (hooks.HookSidecarList, error) {
+						return hooks.UnmarshalHookSidecarList(vmi)
+					}),
+				WithNetMemoryCalculator(&stubNetMemoryCalculator{}),
+				WithAnnotationsGenerators(stubAnnotationsGenerator{annotations: map[string]string{
+					networkv1.NetworkAttachmentAnnot: `[{"name":"test1","namespace":"other-namespace","interface":"pod1"}]`,
+				}}),
+			)
+
+			logSerialConsole := true
+			vmi = libvmi.New(
+				libvmi.WithNamespace("other-namespace"),
+				libvmi.WithInterface(libvmi.InterfaceDeviceWithSRIOVBinding(netName)),
+				libvmi.WithNetwork(libvmi.MultusNetwork(netName, "test1")),
+				libvmi.WithAnnotation(hooks.HookSidecarListAnnotationName, `[{"image": "some-image:v1", "imagePullPolicy": "IfNotPresent"}]`),
+			)
+			vmi.Spec.Domain.Devices.AutoattachSerialConsole = pointer.P(true)
+			vmi.Spec.Domain.Devices.LogSerialConsole = &logSerialConsole
+			vmi.Spec.Domain.Devices.GPUs = []v1.GPU{{Name: "gpu1", DeviceName: gpuResource}}
+			vmi.Spec.NodeSelector = map[string]string{k8sv1.LabelHostname: "gpu-node-1"}
+			vmi.Spec.Tolerations = []k8sv1.Toleration{{Key: "gpu", Operator: k8sv1.TolerationOpExists}}
+			vmi.Spec.Affinity = &k8sv1.Affinity{NodeAffinity: &k8sv1.NodeAffinity{
+				RequiredDuringSchedulingIgnoredDuringExecution: &k8sv1.NodeSelector{
+					NodeSelectorTerms: []k8sv1.NodeSelectorTerm{{MatchExpressions: []k8sv1.NodeSelectorRequirement{{
+						Key: "machine.together.ai/state", Operator: k8sv1.NodeSelectorOpIn, Values: []string{"allocated"},
+					}}}},
+				},
+			}}
+		})
+
+		hasSidecar := ContainElement(gstruct.MatchFields(gstruct.IgnoreExtras, gstruct.Fields{"Image": Equal("some-image:v1")}))
+		hasConsoleLog := ContainElement(gstruct.MatchFields(gstruct.IgnoreExtras, gstruct.Fields{"Name": Equal("guest-console-log")}))
+
+		It("should leave out secondary networks, hook sidecars and the console log container", func() {
+			pod, err := svc.RenderLaunchManifestNoVm(vmi)
+			Expect(err).ToNot(HaveOccurred())
+
+			Expect(pod.Annotations).To(HaveKey(v1.EphemeralProvisioningObject))
+			Expect(pod.Annotations).ToNot(HaveKey(networkv1.NetworkAttachmentAnnot))
+			Expect(pod.Spec.Containers).To(HaveLen(1))
+			Expect(pod.Spec.Containers).ToNot(hasSidecar)
+			Expect(pod.Spec.InitContainers).ToNot(hasConsoleLog)
+		})
+
+		It("should keep the requests and placement of the launcher", func() {
+			tempPod, err := svc.RenderLaunchManifestNoVm(vmi)
+			Expect(err).ToNot(HaveOccurred())
+			launcher, err := svc.RenderLaunchManifest(vmi)
+			Expect(err).ToNot(HaveOccurred())
+
+			Expect(tempPod.Spec.Containers[0].Resources).To(Equal(launcher.Spec.Containers[0].Resources))
+			Expect(tempPod.Spec.Containers[0].Resources.Requests).To(HaveKey(k8sv1.ResourceName(gpuResource)))
+			Expect(tempPod.Spec.Containers[0].Resources.Requests).To(HaveKey(k8sv1.ResourceName(expectedNetworkResource)))
+			Expect(tempPod.Spec.NodeSelector).To(Equal(launcher.Spec.NodeSelector))
+			Expect(tempPod.Spec.Tolerations).To(Equal(launcher.Spec.Tolerations))
+			Expect(tempPod.Spec.Affinity.NodeAffinity).To(Equal(launcher.Spec.Affinity.NodeAffinity))
+		})
+
+		It("should render the launcher pod unchanged", func() {
+			pod, err := svc.RenderLaunchManifest(vmi)
+			Expect(err).ToNot(HaveOccurred())
+
+			Expect(pod.Annotations).To(HaveKey(networkv1.NetworkAttachmentAnnot))
+			Expect(pod.Spec.Containers).To(hasSidecar)
+			Expect(pod.Spec.InitContainers).To(hasConsoleLog)
+		})
+
+		It("should render the full temporary pod when the VMI opts out", func() {
+			vmi.Annotations[LightWFFCTempPodAnnotation] = "false"
+
+			pod, err := svc.RenderLaunchManifestNoVm(vmi)
+			Expect(err).ToNot(HaveOccurred())
+
+			Expect(pod.Annotations).To(HaveKey(networkv1.NetworkAttachmentAnnot))
+			Expect(pod.Spec.Containers).To(hasSidecar)
+			Expect(pod.Spec.InitContainers).To(hasConsoleLog)
+		})
+
+		DescribeTable("LightWFFCTempPod", func(annotations map[string]string, expected bool) {
+			Expect(LightWFFCTempPod(&v1.VirtualMachineInstance{ObjectMeta: metav1.ObjectMeta{Annotations: annotations}})).To(Equal(expected))
+		},
+			Entry("without the annotation", nil, true),
+			Entry("set to false", map[string]string{LightWFFCTempPodAnnotation: "false"}, false),
+			Entry("set to true", map[string]string{LightWFFCTempPodAnnotation: "true"}, true),
+		)
+	})
+
 	Context("network-info", func() {
 		const (
 			noDeviceInfoPlugin = "no_deviceinfo"

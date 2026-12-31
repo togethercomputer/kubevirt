@@ -572,6 +572,68 @@ var _ = Describe("VirtualMachineInstance watcher", func() {
 				})))
 			})
 
+			It("should reserve the node and delete a light doppleganger Pod that is still Pending once its volumes are bound", func() {
+				vmi := newGPUVMI()
+				pod := newScheduledTempPod(vmi)
+				pod.Status.Phase = k8sv1.PodPending
+				addDataVolumeInPhase(vmi, cdiv1.ImportScheduled)
+				addVirtualMachine(vmi)
+				addPod(pod)
+				addActivePods(vmi, pod.UID, nodeName)
+				kubeClient.ClearActions()
+
+				sanityExecute()
+
+				testutils.ExpectEvent(recorder, kvcontroller.SuccessfulCreatePodReason)
+				testutils.ExpectEvent(recorder, kvcontroller.SuccessfulDeletePodReason)
+				Expect(podCreatesAndDeletes()).To(Equal([]string{
+					"create " + reservationName(vmi),
+					"delete " + pod.Name,
+				}))
+				expectPodDoesNotExist(pod.Namespace, pod.Name)
+				expectPodExists(vmi.Namespace, reservationName(vmi))
+			})
+
+			It("should keep a Pending doppleganger Pod until it runs when the VMI opts out of the light temporary pod", func() {
+				vmi := newGPUVMI()
+				if vmi.Annotations == nil {
+					vmi.Annotations = map[string]string{}
+				}
+				vmi.Annotations[services.LightWFFCTempPodAnnotation] = "false"
+				pod := newScheduledTempPod(vmi)
+				pod.Status.Phase = k8sv1.PodPending
+				addDataVolumeInPhase(vmi, cdiv1.ImportScheduled)
+				addVirtualMachine(vmi)
+				addPod(pod)
+				addActivePods(vmi, pod.UID, nodeName)
+				kubeClient.ClearActions()
+
+				sanityExecute()
+
+				testutils.ExpectEvent(recorder, kvcontroller.SuccessfulCreatePodReason)
+				testutils.IgnoreEvents(recorder)
+				Expect(podCreatesAndDeletes()).To(Equal([]string{"create " + reservationName(vmi)}))
+				expectPodExists(pod.Namespace, pod.Name)
+			})
+
+			It("should not delete a Pending doppleganger Pod that is not scheduled yet", func() {
+				vmi := newGPUVMI()
+				pod := newScheduledTempPod(vmi)
+				pod.Spec.NodeName = ""
+				pod.Status.Phase = k8sv1.PodPending
+				addDataVolumeInPhase(vmi, cdiv1.ImportScheduled)
+				addVirtualMachine(vmi)
+				addPod(pod)
+				addActivePods(vmi, pod.UID, "")
+				kubeClient.ClearActions()
+
+				sanityExecute()
+
+				testutils.IgnoreEvents(recorder)
+				Expect(podCreatesAndDeletes()).To(BeEmpty())
+				expectPodExists(pod.Namespace, pod.Name)
+			})
+
 			It("should reserve the node as soon as the doppleganger Pod is scheduled", func() {
 				vmi := newGPUVMI()
 				pod := newScheduledTempPod(vmi)
