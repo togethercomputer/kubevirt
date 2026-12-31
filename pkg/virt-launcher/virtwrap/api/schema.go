@@ -732,6 +732,7 @@ type HostDevice struct {
 	Alias     *Alias           `xml:"alias,omitempty"`
 	Display   string           `xml:"display,attr,omitempty"`
 	RamFB     string           `xml:"ramfb,attr,omitempty"`
+	Rom       *Rom             `xml:"rom,omitempty"`
 }
 
 type HostDeviceSource struct {
@@ -1053,7 +1054,8 @@ type userAliasMarshal struct {
 }
 
 type Rom struct {
-	Enabled string `xml:"enabled,attr"`
+	Enabled string `xml:"enabled,attr,omitempty"`
+	Bar     string `xml:"bar,attr,omitempty"`
 }
 
 func NewUserDefinedAlias(aliasName string) *Alias {

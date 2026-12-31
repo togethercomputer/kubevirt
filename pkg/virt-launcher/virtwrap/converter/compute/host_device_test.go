@@ -20,10 +20,13 @@
 package compute_test
 
 import (
+	"encoding/xml"
 	"slices"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+
+	v1 "kubevirt.io/api/core/v1"
 
 	"kubevirt.io/kubevirt/pkg/libvmi"
 	"kubevirt.io/kubevirt/pkg/virt-launcher/virtwrap/api"
@@ -82,6 +85,58 @@ var _ = Describe("HostDevice Domain Configurator", func() {
 			},
 		),
 	)
+
+	Context("option ROM BAR", func() {
+		romOff := &api.Rom{Bar: "off"}
+
+		configure := func(vmi *v1.VirtualMachineInstance, devices ...api.HostDevice) []api.HostDevice {
+			var domain api.Domain
+			Expect(compute.NewHostDeviceDomainConfigurator(devices).Configure(vmi, &domain)).To(Succeed())
+			return domain.Spec.Devices.HostDevices
+		}
+
+		It("is turned off for every PCI hostdev of an EFI guest that boots from disk", func() {
+			devices := configure(libvmi.New(libvmi.WithUefi(false)),
+				newHostDevice("gpu-gpu0", api.HostDevicePCI),
+				newHostDevice("sriov-ib0", api.HostDevicePCI),
+				newHostDevice("hostdevice-nvme0", api.HostDevicePCI),
+			)
+			for _, d := range devices {
+				Expect(d.Rom).To(Equal(romOff), d.Alias.GetName())
+			}
+		})
+
+		It("leaves mediated devices alone", func() {
+			devices := configure(libvmi.New(libvmi.WithUefi(false)), newHostDevice("gpu-vgpu0", api.HostDeviceMDev))
+			Expect(devices[0].Rom).To(BeNil())
+		})
+
+		It("is left on for BIOS guests", func() {
+			devices := configure(libvmi.New(), newHostDevice("gpu-gpu0", api.HostDevicePCI))
+			Expect(devices[0].Rom).To(BeNil())
+		})
+
+		It("is left on when any hostdev is in the boot order", func() {
+			bootable := newHostDevice("sriov-pxe0", api.HostDevicePCI)
+			bootable.BootOrder = &api.BootOrder{Order: 1}
+			devices := configure(libvmi.New(libvmi.WithUefi(false)), newHostDevice("gpu-gpu0", api.HostDevicePCI), bootable)
+			for _, d := range devices {
+				Expect(d.Rom).To(BeNil(), d.Alias.GetName())
+			}
+		})
+
+		It("is left on when the VMI opts out", func() {
+			vmi := libvmi.New(libvmi.WithUefi(false), libvmi.WithAnnotation(compute.HostDeviceROMBarAnnotation, "on"))
+			devices := configure(vmi, newHostDevice("gpu-gpu0", api.HostDevicePCI))
+			Expect(devices[0].Rom).To(BeNil())
+		})
+
+		It("renders as <rom bar='off'/> without an enabled attribute", func() {
+			out, err := xml.Marshal(api.HostDevice{Type: api.HostDevicePCI, Rom: romOff})
+			Expect(err).ToNot(HaveOccurred())
+			Expect(string(out)).To(ContainSubstring(`<rom bar="off"></rom>`))
+		})
+	})
 })
 
 func newHostDevice(name, typeString string) api.HostDevice {
