@@ -444,8 +444,10 @@ func (m *mounter) mountKernelArtifacts(vmi *v1.VirtualMachineInstance, verify bo
 	if err != nil {
 		return fmt.Errorf("failed to get disk target dir: %v", err)
 	}
+	// MkdirAtNoFollow wraps the errno, which os.IsExist does not unwrap. Without errors.Is every
+	// remount after a failed launcher sync fails here and the VMI never starts.
 	if err := safepath.MkdirAtNoFollow(targetDir, containerdisk.KernelBootName, 0755); err != nil {
-		if !os.IsExist(err) {
+		if !errors.Is(err, os.ErrExist) {
 			return err
 		}
 	}
