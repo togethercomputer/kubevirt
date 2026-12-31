@@ -39,7 +39,31 @@ func NewHostDeviceDomainConfigurator(
 	}
 }
 
-func (h HostDeviceDomainConfigurator) Configure(_ *v1.VirtualMachineInstance, domain *api.Domain) error {
+// HostDeviceROMBarAnnotation set to "on" keeps the PCI option ROM BAR of passthrough devices exposed.
+const HostDeviceROMBarAnnotation = "kubevirt.together.ai/hostdev-rom-bar"
+
+func (h HostDeviceDomainConfigurator) Configure(vmi *v1.VirtualMachineInstance, domain *api.Domain) error {
 	domain.Spec.Devices.HostDevices = append(domain.Spec.Devices.HostDevices, h.hostDevices...)
+	if hideHostDeviceROMBars(vmi, domain.Spec.Devices.HostDevices) {
+		for i := range domain.Spec.Devices.HostDevices {
+			if domain.Spec.Devices.HostDevices[i].Type == api.HostDevicePCI {
+				domain.Spec.Devices.HostDevices[i].Rom = &api.Rom{Bar: "off"}
+			}
+		}
+	}
 	return nil
+}
+
+// hideHostDeviceROMBars reports whether OVMF can skip the passthrough devices' option ROMs: an EFI guest
+// that doesn't boot from any of them. Loading every GPU/NIC/NVMe ROM in BDS costs ~15 s on 8-GPU hosts.
+func hideHostDeviceROMBars(vmi *v1.VirtualMachineInstance, hostDevices []api.HostDevice) bool {
+	if vmi == nil || !vmi.IsBootloaderEFI() || vmi.Annotations[HostDeviceROMBarAnnotation] == "on" {
+		return false
+	}
+	for i := range hostDevices {
+		if hostDevices[i].BootOrder != nil {
+			return false
+		}
+	}
+	return true
 }

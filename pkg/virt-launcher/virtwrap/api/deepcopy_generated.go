@@ -2227,6 +2227,11 @@ func (in *HostDevice) DeepCopyInto(out *HostDevice) {
 		*out = new(Alias)
 		**out = **in
 	}
+	if in.Rom != nil {
+		in, out := &in.Rom, &out.Rom
+		*out = new(Rom)
+		**out = **in
+	}
 	return
 }
 
