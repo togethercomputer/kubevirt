@@ -416,6 +416,18 @@ func (c *VirtualMachineController) execute(key string) error {
 		}
 	}
 
+	if vmiExists && vmi.DeletionTimestamp == nil && c.isVMIOwnedByNode(vmi) && domainStartingUpOutsideMigration(vmi, domain) {
+		fresh, freshExists, err := c.refreshStartingUpDomain(vmi)
+		if err != nil {
+			return err
+		}
+		if !freshExists || domainStartingUpOutsideMigration(vmi, fresh) {
+			c.queue.AddAfter(key, startingUpRecheckInterval)
+			return nil
+		}
+		domain, domainExists = fresh, true
+	}
+
 	if vmi.DeletionTimestamp == nil && isMigrationInProgress(vmi, domain) {
 		c.logger.V(4).Infof("ignoring key %v as migration is in progress", key)
 		return nil
@@ -1759,6 +1771,28 @@ func (c *VirtualMachineController) isVMIOwnedByNode(vmi *v1.VirtualMachineInstan
 	}
 
 	return vmi.Status.NodeName != "" && vmi.Status.NodeName == c.host
+}
+
+const startingUpRecheckInterval = 2 * time.Second
+
+// domainStartingUpOutsideMigration matches a domain cached while libvirt was still starting it, e.g.
+// listed by a freshly restarted virt-handler. Its later lifecycle events were sent before this
+// handler's notify pipe existed, and only a sync creates the pipe, so the cache stays stale.
+func domainStartingUpOutsideMigration(vmi *v1.VirtualMachineInstance, domain *api.Domain) bool {
+	return domain != nil &&
+		domain.Status.Status == api.Paused &&
+		domain.Status.Reason == api.ReasonPausedStartingUp &&
+		domain.Spec.Metadata.KubeVirt.Migration == nil &&
+		vmi.Status.MigrationState == nil
+}
+
+// refreshStartingUpDomain reads the domain from the launcher; getting the client also starts the notify pipe.
+func (c *VirtualMachineController) refreshStartingUpDomain(vmi *v1.VirtualMachineInstance) (*api.Domain, bool, error) {
+	client, err := c.launcherClients.GetLauncherClient(vmi)
+	if err != nil {
+		return nil, false, err
+	}
+	return client.GetDomain()
 }
 
 func (c *VirtualMachineController) checkNetworkInterfacesForMigration(vmi *v1.VirtualMachineInstance) error {
