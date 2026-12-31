@@ -781,6 +781,53 @@ var _ = Describe("VirtualMachineInstance", func() {
 			Expect(updatedVMI.Status.Interfaces).To(BeEmpty())
 		})
 
+		Context("with a domain cached as Paused/StartingUp outside a migration", func() {
+			var vmi *v1.VirtualMachineInstance
+
+			BeforeEach(func() {
+				vmi = api2.NewMinimalVMI("testvmi")
+				vmi.UID = vmiTestUUID
+				vmi.ObjectMeta.ResourceVersion = "1"
+				vmi.Status.Phase = v1.Scheduled
+				vmi = addActivePods(vmi, podTestUUID, host)
+
+				stale := api.NewMinimalDomainWithUUID("testvmi", vmiTestUUID)
+				stale.Status.Status = api.Paused
+				stale.Status.Reason = api.ReasonPausedStartingUp
+				addVMI(vmi, stale)
+			})
+
+			It("should requeue without syncing while the launcher still reports StartingUp", func() {
+				stillStarting := api.NewMinimalDomainWithUUID("testvmi", vmiTestUUID)
+				stillStarting.Status.Status = api.Paused
+				stillStarting.Status.Reason = api.ReasonPausedStartingUp
+				client.EXPECT().GetDomain().Return(stillStarting, true, nil)
+
+				sanityExecute()
+
+				Expect(mockQueue.GetAddAfterEnqueueCount()).To(Equal(1))
+				updatedVMI, err := virtfakeClient.KubevirtV1().VirtualMachineInstances(metav1.NamespaceDefault).Get(context.TODO(), vmi.Name, metav1.GetOptions{})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(updatedVMI.Status.Phase).To(Equal(v1.Scheduled))
+			})
+
+			It("should sync with the launcher's current domain once startup finished", func() {
+				running := api.NewMinimalDomainWithUUID("testvmi", vmiTestUUID)
+				running.Status.Status = api.Running
+				client.EXPECT().GetDomain().Return(running, true, nil)
+				fakeClient := fake.NewSimpleClientset(&k8sv1.Node{}).CoreV1()
+				virtClient.EXPECT().CoreV1().Return(fakeClient).AnyTimes()
+
+				sanityExecute()
+
+				testutils.ExpectEvent(recorder, VMIStarted)
+				Expect(mockQueue.GetAddAfterEnqueueCount()).To(BeZero())
+				updatedVMI, err := virtfakeClient.KubevirtV1().VirtualMachineInstances(metav1.NamespaceDefault).Get(context.TODO(), vmi.Name, metav1.GetOptions{})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(updatedVMI.Status.Phase).To(Equal(v1.Running))
+			})
+		})
+
 		It("should add guest agent condition when sees the channel connected", func() {
 			vmi := api2.NewMinimalVMI("testvmi")
 			vmi.UID = vmiTestUUID
