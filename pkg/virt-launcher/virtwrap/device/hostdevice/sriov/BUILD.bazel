@@ -24,13 +24,14 @@ go_library(
 go_test(
     name = "go_default_test",
     srcs = [
+        "hostdev_netstatus_internal_test.go",
         "hostdev_test.go",
         "pcipool_netstatus_test.go",
         "sriov_suite_test.go",
     ],
+    embed = [":go_default_library"],
     race = "on",
     deps = [
-        ":go_default_library",
         "//pkg/network/deviceinfo:go_default_library",
         "//pkg/network/vmispec:go_default_library",
         "//pkg/virt-launcher/virtwrap/api:go_default_library",

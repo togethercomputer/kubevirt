@@ -88,9 +88,14 @@ func newPCIAddressPoolWithNetworkStatusFromFile(path string) (*PCIAddressWithNet
 	return pciPool, nil
 }
 
+// networkInfoPollTimeout bounds the wait for kubelet to project the Multus network-status into the downward API
+// file; it can trail the sandbox by several seconds, and a timeout fails the whole SyncVMI. Keep it well under the
+// handler's 60s SyncVMI gRPC timeout.
+var networkInfoPollTimeout = 20 * time.Second
+
 func readFileUntilNotEmpty(networkPCIMapPath string) ([]byte, error) {
 	var networkPCIMapBytes []byte
-	err := virtwait.PollImmediately(100*time.Millisecond, time.Second, func(_ context.Context) (bool, error) {
+	err := virtwait.PollImmediately(100*time.Millisecond, networkInfoPollTimeout, func(_ context.Context) (bool, error) {
 		var err error
 		networkPCIMapBytes, err = os.ReadFile(networkPCIMapPath)
 		return len(networkPCIMapBytes) > 0, err
