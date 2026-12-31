@@ -47,6 +47,61 @@ var _ = Describe("EFI environment detection", func() {
 		return ovmfPath
 	}
 
+	BeforeEach(func() {
+		saved := fallbackOVMFPaths
+		fallbackOVMFPaths = nil
+		DeferCleanup(func() { fallbackOVMFPaths = saved })
+	})
+
+	Context("non-SecureBoot firmware outside the OVMF path", func() {
+		It("uses the fallback OVMF_CODE.fd instead of the SMM secboot build", func() {
+			ovmfPath := createEFIRoms(EFICodeSecureBoot, EFIVarsSecureBoot, EFIVars)
+			defer os.RemoveAll(ovmfPath)
+			fallback := createEFIRoms(EFICode, EFIVars)
+			defer os.RemoveAll(fallback)
+			fallbackOVMFPaths = []string{fallback}
+
+			efiEnv := DetectEFIEnvironment("x86_64", ovmfPath)
+
+			Expect(efiEnv.EFICode(!secureBootEnabled, None)).To(Equal(filepath.Join(fallback, EFICode)))
+			Expect(efiEnv.EFIVars(!secureBootEnabled, None)).To(Equal(filepath.Join(fallback, EFIVars)))
+			Expect(efiEnv.EFICode(secureBootEnabled, None)).To(Equal(filepath.Join(ovmfPath, EFICodeSecureBoot)))
+		})
+
+		It("keeps the OVMF path vars when the fallback has only code", func() {
+			ovmfPath := createEFIRoms(EFICodeSecureBoot, EFIVars)
+			defer os.RemoveAll(ovmfPath)
+			fallback := createEFIRoms(EFICode)
+			defer os.RemoveAll(fallback)
+			fallbackOVMFPaths = []string{fallback}
+
+			efiEnv := DetectEFIEnvironment("x86_64", ovmfPath)
+
+			Expect(efiEnv.EFICode(!secureBootEnabled, None)).To(Equal(filepath.Join(fallback, EFICode)))
+			Expect(efiEnv.EFIVars(!secureBootEnabled, None)).To(Equal(filepath.Join(ovmfPath, EFIVars)))
+		})
+
+		It("prefers OVMF_CODE.fd in the OVMF path over the fallback", func() {
+			ovmfPath := createEFIRoms(EFICode, EFIVars)
+			defer os.RemoveAll(ovmfPath)
+			fallback := createEFIRoms(EFICode, EFIVars)
+			defer os.RemoveAll(fallback)
+			fallbackOVMFPaths = []string{fallback}
+
+			Expect(DetectEFIEnvironment("x86_64", ovmfPath).EFICode(!secureBootEnabled, None)).To(Equal(filepath.Join(ovmfPath, EFICode)))
+		})
+
+		It("falls back to the secboot build when no OVMF_CODE.fd exists anywhere", func() {
+			ovmfPath := createEFIRoms(EFICodeSecureBoot, EFIVars)
+			defer os.RemoveAll(ovmfPath)
+			fallback := createEFIRoms(EFIVars)
+			defer os.RemoveAll(fallback)
+			fallbackOVMFPaths = []string{fallback}
+
+			Expect(DetectEFIEnvironment("x86_64", ovmfPath).EFICode(!secureBootEnabled, None)).To(Equal(filepath.Join(ovmfPath, EFICodeSecureBoot)))
+		})
+	})
+
 	DescribeTable("EFI Roms",
 		func(arch, codeSB, varsSB, code, vars string, SBBootable, NoSBBootable bool) {
 			ovmfPath := createEFIRoms(codeSB, varsSB, code, vars)

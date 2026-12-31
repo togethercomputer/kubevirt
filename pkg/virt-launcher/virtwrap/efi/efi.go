@@ -38,6 +38,10 @@ const (
 	EFICodeTDXSecureBoot = "OVMF.inteltdx.secboot.fd"
 )
 
+// The CentOS Stream 9 edk2-ovmf package ships the non-SecureBoot OVMF_CODE.fd only under /usr/share/edk2/ovmf;
+// without this fallback a secureBoot=false VM gets the SMM-requiring secboot build.
+var fallbackOVMFPaths = []string{"/usr/share/edk2/ovmf"}
+
 type EFIEnvironment struct {
 	code              string
 	vars              string
@@ -161,6 +165,9 @@ func DetectEFIEnvironment(arch, ovmfPath string) *EFIEnvironment {
 	code := getEFIBinaryIfExists(ovmfPath, EFICode)
 	vars := getEFIBinaryIfExists(ovmfPath, EFIVars)
 	if code == "" {
+		code, vars = findNonSecureBootEFI(ovmfPath, vars)
+	}
+	if code == "" {
 		// The combination (EFICodeSecureBoot + EFIVars) is valid
 		// for booting in EFI mode with SecureBoot disabled
 		code = codeWithSB
@@ -186,6 +193,23 @@ func DetectEFIEnvironment(arch, ovmfPath string) *EFIEnvironment {
 		codeTDX:           codeWithTDX,
 		codeTDXSecureBoot: codeWithTDXSB,
 	}
+}
+
+func findNonSecureBootEFI(ovmfPath, vars string) (string, string) {
+	for _, path := range fallbackOVMFPaths {
+		if filepath.Clean(path) == filepath.Clean(ovmfPath) {
+			continue
+		}
+		code := getEFIBinaryIfExists(path, EFICode)
+		if code == "" {
+			continue
+		}
+		if fallbackVars := getEFIBinaryIfExists(path, EFIVars); fallbackVars != "" {
+			return code, fallbackVars
+		}
+		return code, vars
+	}
+	return "", vars
 }
 
 func getEFIBinaryIfExists(path, binary string) string {
