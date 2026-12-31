@@ -212,6 +212,9 @@ type LibvirtDomainManager struct {
 
 	hypervisorDeviceAvailable bool
 	hypervisorName            string
+
+	// Isolated emulator cpuset to restore after a start with a widened emulatorpin; "" when none is pending.
+	pendingIsolatedEmulatorCPUs string
 }
 
 type pausedVMIs struct {
@@ -1309,6 +1312,8 @@ func (l *LibvirtDomainManager) SyncVMI(vmi *v1.VirtualMachineInstance, allowEmul
 			return nil, err
 		}
 		logger.Info("Domain unpaused.")
+	case !cli.IsDown(domState):
+		l.restoreLateEmulatorPin(vmi, dom)
 	}
 
 	oldSpec, err := util.GetDomainSpecWithFlags(dom, 0)
@@ -1463,6 +1468,7 @@ func (l *LibvirtDomainManager) startDomain(
 	}
 
 	logger.Info("Domain started.")
+	l.restoreLateEmulatorPin(vmi, dom)
 	if vmi.ShouldStartPaused() {
 		l.paused.add(vmi.UID)
 	}
@@ -1492,9 +1498,21 @@ func (l *LibvirtDomainManager) lookupOrCreateVirDomain(
 		return nil, err
 	}
 
-	if dom, err = l.allocateHotplugPorts(vmi, &domain.Spec); err != nil {
+	isolated, err := widenEmulatorPinForPrealloc(vmi, &domain.Spec)
+	if err != nil {
+		logger.Reason(err).Warning("late emulator pin: not widening emulatorpin")
+	}
+	dom, err = l.allocateHotplugPorts(vmi, &domain.Spec)
+	if isolated != "" {
+		domain.Spec.CPUTune.EmulatorPin.CPUSet = isolated
+	}
+	if err != nil {
 		logger.Reason(err).Error("failed to allocate hotplug ports")
 		return nil, err
+	}
+	if isolated != "" {
+		l.pendingIsolatedEmulatorCPUs = isolated
+		logger.Infof("late emulator pin: defined with emulatorpin widened from %s for memory preallocation", isolated)
 	}
 
 	l.metadataCache.UID.Set(vmi.UID)
