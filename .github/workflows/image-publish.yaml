@@ -1,0 +1,132 @@
+name: Image Publish
+run-name: Publish ${{ inputs.tag || github.ref_name }} (${{ inputs.components || 'release' }}) by @${{ github.actor }}
+
+# Builds KubeVirt component images with the repo's bazel path and pushes them to private ECR
+# (651706779278 kubevirt/<component>:<tag>), the registry the substrates pin.
+# Release tags (v1.8.4-0.0.N) publish every component; workflow_dispatch publishes a chosen
+# subset under a chosen tag, for test builds. Existing tags are never overwritten unless forced.
+
+on:
+  push:
+    tags:
+      - "v*-*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Image tag to publish (e.g. v1.8.4-0.0.7 or v1.8.4-0.0.6-test-<sha>)
+        required: true
+        type: string
+      components:
+        description: Space-separated components
+        required: false
+        default: virt-launcher
+        type: string
+      force:
+        description: Rebuild and overwrite tags that already exist
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  ECR_REGISTRY: 651706779278.dkr.ecr.us-west-2.amazonaws.com
+  ECR_NAMESPACE: kubevirt
+  AWS_ROLE: arn:aws:iam::651706779278:role/github-actions-oidc-role
+  AWS_REGION: us-west-2
+  RELEASE_TARGETS: "virt-launcher virt-handler virt-controller virt-api virt-operator"
+
+jobs:
+  bazel-build-push:
+    runs-on: ubuntu-22.04-64core
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      id-token: write # AWS OIDC role
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Resolve tag and targets
+        id: plan
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_COMPONENTS: ${{ inputs.components }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            tag="${GITHUB_REF_NAME}"
+            targets="${RELEASE_TARGETS}"
+          else
+            tag="${INPUT_TAG}"
+            targets="${INPUT_COMPONENTS:-virt-launcher}"
+          fi
+          [[ "${tag}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || { echo "invalid tag: ${tag}" >&2; exit 1; }
+          for c in ${targets}; do
+            [[ "${c}" =~ ^virt-[a-z-]+$ ]] || { echo "invalid component: ${c}" >&2; exit 1; }
+          done
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "targets=${targets}" >> "$GITHUB_OUTPUT"
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /opt/az || true
+          docker system prune -af || true
+          df -h /
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ env.AWS_ROLE }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: ECR login
+        run: |
+          aws ecr get-login-password --region "${AWS_REGION}" | \
+            docker login --username AWS --password-stdin "${ECR_REGISTRY}"
+
+      - name: Select targets to push
+        id: missing
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
+          TARGETS: ${{ steps.plan.outputs.targets }}
+          FORCE: ${{ inputs.force || false }}
+        run: |
+          set -euo pipefail
+          missing=""
+          for c in ${TARGETS}; do
+            aws ecr describe-repositories --repository-names "${ECR_NAMESPACE}/${c}" >/dev/null 2>&1 || \
+              aws ecr create-repository --repository-name "${ECR_NAMESPACE}/${c}" >/dev/null
+            if [ "${FORCE}" != "true" ] && aws ecr describe-images --repository-name "${ECR_NAMESPACE}/${c}" \
+                 --image-ids imageTag="${TAG}" >/dev/null 2>&1; then
+              echo "skip ${c}:${TAG} (already pushed)"
+            else
+              missing="${missing} ${c}"
+            fi
+          done
+          echo "targets=${missing# }" >> "$GITHUB_OUTPUT"
+
+      - name: Build + push via bazel (x86_64)
+        if: steps.missing.outputs.targets != ''
+        env:
+          BUILD_ARCH: x86_64
+          KUBEVIRT_CRI: docker
+          DOCKER_PREFIX: ${{ env.ECR_REGISTRY }}/${{ env.ECR_NAMESPACE }}
+          DOCKER_TAG: ${{ steps.plan.outputs.tag }}
+          PUSH_TARGETS: ${{ steps.missing.outputs.targets }}
+        run: make bazel-push-images
+
+      - name: Report digests
+        if: steps.missing.outputs.targets != ''
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
+          TARGETS: ${{ steps.missing.outputs.targets }}
+        run: |
+          set -euo pipefail
+          for c in ${TARGETS}; do
+            d=$(aws ecr describe-images --repository-name "${ECR_NAMESPACE}/${c}" --image-ids imageTag="${TAG}" \
+                  --query 'imageDetails[0].imageDigest' --output text)
+            echo "${ECR_REGISTRY}/${ECR_NAMESPACE}/${c}:${TAG}@${d}" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
