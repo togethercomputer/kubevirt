@@ -372,13 +372,17 @@ func (t *TemplateService) renderLaunchManifest(vmi *v1.VirtualMachineInstance, i
 
 	ovmfPath := t.clusterConfig.GetOVMFPath(vmi.Spec.Architecture)
 
+	lightTempPod := tempPod && LightWFFCTempPod(vmi)
+
 	var requestedHookSidecarList hooks.HookSidecarList
-	for _, sidecarCreator := range t.sidecarCreators {
-		sidecars, err := sidecarCreator(vmi, t.clusterConfig.GetConfig())
-		if err != nil {
-			return nil, err
+	if !lightTempPod {
+		for _, sidecarCreator := range t.sidecarCreators {
+			sidecars, err := sidecarCreator(vmi, t.clusterConfig.GetConfig())
+			if err != nil {
+				return nil, err
+			}
+			requestedHookSidecarList = append(requestedHookSidecarList, sidecars...)
 		}
-		requestedHookSidecarList = append(requestedHookSidecarList, sidecars...)
 	}
 
 	var command []string
@@ -546,6 +550,9 @@ func (t *TemplateService) renderLaunchManifest(vmi *v1.VirtualMachineInstance, i
 		// mark pod as temp - only used for provisioning
 		podAnnotations[v1.EphemeralProvisioningObject] = "true"
 	}
+	if lightTempPod {
+		dropSecondaryNetworkAnnotations(podAnnotations)
+	}
 
 	if t.clusterConfig.VmiMemoryOverheadReportEnabled() {
 		podAnnotations[v1.MemoryOverheadAnnotationBytes] = strconv.FormatInt(memoryOverhead.Value(), 10)
@@ -554,7 +561,7 @@ func (t *TemplateService) renderLaunchManifest(vmi *v1.VirtualMachineInstance, i
 	var initContainers []k8sv1.Container
 
 	sconsolelogContainer := generateSerialConsoleLogContainer(vmi, t.launcherImage, t.clusterConfig, virtLauncherLogVerbosity)
-	if sconsolelogContainer != nil {
+	if sconsolelogContainer != nil && !lightTempPod {
 		initContainers = append(initContainers, *sconsolelogContainer)
 	}
 

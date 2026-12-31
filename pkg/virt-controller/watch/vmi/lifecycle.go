@@ -1077,8 +1077,15 @@ func (c *Controller) deleteRunningOrFinishedWFFCPods(vmi *virtv1.VirtualMachineI
 
 func (c *Controller) deleteRunningFinishedOrFailedPod(vmi *virtv1.VirtualMachineInstance, pod *k8sv1.Pod) error {
 	zero := int64(0)
+	vmiKey := controller.VirtualMachineInstanceKey(vmi)
 	if pod.Status.Phase == k8sv1.PodRunning || pod.Status.Phase == k8sv1.PodSucceeded || pod.Status.Phase == k8sv1.PodFailed {
-		vmiKey := controller.VirtualMachineInstanceKey(vmi)
+		return c.deletePod(vmiKey, pod, v1.DeleteOptions{GracePeriodSeconds: &zero})
+	}
+	// The volumes bound when the temporary pod was scheduled, so it has done its
+	// job even while its sandbox is still being set up. Waiting for it to run
+	// only delays CDI, which starts populating once the pod is gone. The host
+	// reservation, if the VMI needs one, is created earlier in the same sync.
+	if isTempPod(pod) && pod.Spec.NodeName != "" && pod.DeletionTimestamp == nil && services.LightWFFCTempPod(vmi) {
 		return c.deletePod(vmiKey, pod, v1.DeleteOptions{GracePeriodSeconds: &zero})
 	}
 	return nil
